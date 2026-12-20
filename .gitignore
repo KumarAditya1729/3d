@@ -1,0 +1,15 @@
+# Dependencies
+node_modules/
+
+# Production build & TS build info
+dist/
+*.tsbuildinfo
+
+# Local env files & secrets
+.env
+.env.*
+!.env.example
+
+# macOS & Editor noise
+.DS_Store
+*.log
