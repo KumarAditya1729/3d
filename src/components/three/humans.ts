@@ -64,7 +64,11 @@ const MALE_IDS: RocketboxAvatarId[] = [
 
 const ALL_AVATAR_IDS: RocketboxAvatarId[] = [...FEMALE_IDS, ...MALE_IDS];
 
-const HERO_HIGH_IDS: RocketboxAvatarId[] = [...ALL_AVATAR_IDS];
+const HERO_HIGH_IDS: RocketboxAvatarId[] = [
+  'Business_Female_01',
+  'Male_Adult_02',
+  'Female_Adult_02',
+];
 
 const DISTANT_LOW_IDS: RocketboxAvatarId[] = [
   'Business_Female_01',
@@ -259,32 +263,32 @@ function attachVrHeadset(avatar: Avatar, registry: ResourceRegistry) {
 }
 
 /**
- * Loads all 7 Microsoft Rocketbox photorealistic avatars (3 women, 4 men)
- * plus both shared 25-clip motion-capture sets (female & male).
- * Each asset loads independently so one failure never hides other humans.
+ * Fast progressive avatar loader:
+ * - Low-bandwidth / Save-Data: loads only the 7 compact `.low.glb` avatars (~3.2 MB + 2.8 MB clips = 6 MB).
+ * - Normal bandwidth: loads `.mid.glb` for the 3 Reception heroes (~3.4 MB) + `.low.glb` for 4 supporting cast (~1.8 MB).
  */
-/**
- * Loads all 13 distinct Microsoft Rocketbox scanned avatars (`.mid.glb` 1024px baseline for fast startup)
- * plus both shared 25-clip motion-capture sets (female & male).
- * Hero `.high.glb` (2048px) and distant `.low.glb` (512px) LODs are lazy-loaded afterward via helpers below.
- */
-export async function loadHumanTemplates(maxAnisotropy = 8): Promise<HumanTemplateSet> {
+export async function loadHumanTemplates(
+  maxAnisotropy = 8,
+  lowBandwidth = false
+): Promise<HumanTemplateSet> {
   const avatars: Partial<Record<RocketboxAvatarId, Avatar>> = {};
 
-  const avatarPromises = ALL_AVATAR_IDS.map(async (id) => {
+  const avatarPromises = DISTANT_LOW_IDS.map(async (id) => {
+    const isReceptionHero = RECEPTION_PRIORITY_IDS.includes(id);
+    const lod: 'mid' | 'low' = !lowBandwidth && isReceptionHero ? 'mid' : 'low';
     try {
       const av = await loadAvatar(
-        { id, lod: 'mid', baseUrl: HUMANS_BASE_URL },
+        { id, lod, baseUrl: HUMANS_BASE_URL },
         {
           castShadow: true,
           receiveShadow: true,
           hair: { alphaTest: 0.14, renderOrder: 2 },
         }
       );
-      enhanceAvatarMaterials(av, maxAnisotropy);
+      enhanceAvatarMaterials(av, lod === 'low' ? Math.min(4, maxAnisotropy) : maxAnisotropy);
       avatars[id] = av;
     } catch (err) {
-      console.warn(`[humans] Could not load Rocketbox avatar "${id}":`, err);
+      console.warn(`[humans] Could not load Rocketbox avatar "${id}" (${lod}):`, err);
     }
   });
 
@@ -368,13 +372,8 @@ export async function loadHeroHighAvatars(
     }
   };
 
-  // Wave 1: prioritize Reception concierge & seated clients so the landing camera upgrades immediately
+  // Upgrade ONLY the 3 Reception heroes (~7 MB instead of ~39 MB for all 13 avatars)
   await Promise.all(RECEPTION_PRIORITY_IDS.map(fetchOne));
-  if (isDisposed?.()) return;
-
-  // Wave 2: remaining gallery & tower avatars in parallel
-  const remaining = HERO_HIGH_IDS.filter((id) => !RECEPTION_PRIORITY_IDS.includes(id));
-  await Promise.all(remaining.map(fetchOne));
 }
 
 /** Lazy-loads 512px simplified `.low.glb` copies for smooth distance-based LOD swapping (`avatarLod`). */
@@ -384,7 +383,7 @@ export async function loadLowLodAvatars(
   isDisposed?: () => boolean
 ): Promise<void> {
   await Promise.all(
-    DISTANT_LOW_IDS.map(async (id) => {
+    RECEPTION_PRIORITY_IDS.map(async (id) => {
       if (isDisposed?.() || templates.lowAvatars[id]) return;
       try {
         const av = await loadAvatar(

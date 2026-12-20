@@ -9,6 +9,7 @@ import { buildJabalpurExperience, JabalpurFilterCategory } from './jabalpurExper
 import { buildScaleModelLounge } from './scaleModelLounge';
 import { buildLivingSuite } from './livingSuite';
 import { buildSkyPavilion } from './skyPavilion';
+import { isLowBandwidth } from '../../utils/network';
 
 export interface GalleryHumanAnchor {
   gender: HumanGender;
@@ -33,6 +34,7 @@ export interface GalleryVideoEntry {
   video: HTMLVideoElement;
   texture: THREE.VideoTexture;
   ready: boolean;
+  started: boolean;
 }
 
 export interface GalleryMechanismState {
@@ -1201,6 +1203,7 @@ export function buildArchitecturalGallery(
     { url: '/videos/architect-model.mp4', poster: '/images/vr-studio-people.jpg' },
   ];
 
+  const lowNet = isLowBandwidth();
   const videos: GalleryVideoEntry[] = videoSpecs.map((spec) => {
     const video = document.createElement('video');
     video.src = spec.url;
@@ -1209,7 +1212,8 @@ export function buildArchitecturalGallery(
     video.loop = true;
     video.playsInline = true;
     video.crossOrigin = 'anonymous';
-    video.preload = 'auto';
+    // Never download ~20 MB of MP4s on frame 0 — stream lazily only when entering Stage 02 or Stage 04!
+    video.preload = 'none';
     video.setAttribute('playsinline', '');
     video.setAttribute('muted', '');
 
@@ -1220,14 +1224,24 @@ export function buildArchitecturalGallery(
     texture.generateMipmaps = false;
     reg.trackTexture(texture);
 
-    const entry: GalleryVideoEntry = { url: spec.url, video, texture, ready: false };
+    const entry: GalleryVideoEntry = { url: spec.url, video, texture, ready: false, started: false };
     video.addEventListener('canplay', () => {
       entry.ready = true;
     });
-    video.load();
-    void video.play().catch(() => {});
     return entry;
   });
+
+  const ensureVideoStarted = (entry: GalleryVideoEntry | undefined) => {
+    if (!entry || lowNet || !videosEnabled) return;
+    if (!entry.started) {
+      entry.started = true;
+      entry.video.preload = 'auto';
+      entry.video.load();
+    }
+    if (entry.video.paused) {
+      void entry.video.play().catch(() => {});
+    }
+  };
 
   const jabalpurExp = buildJabalpurExperience(
     mats,
@@ -1560,13 +1574,11 @@ export function buildArchitecturalGallery(
   const setVideosActive = (active: boolean) => {
     if (videosEnabled === active) return;
     videosEnabled = active;
-    videos.forEach((v) => {
-      if (active) {
-        void v.video.play().catch(() => {});
-      } else {
-        v.video.pause();
-      }
-    });
+    if (!active) {
+      videos.forEach((v) => {
+        if (v.started) v.video.pause();
+      });
+    }
   };
 
   let lastTvChannel = 0;
@@ -1594,17 +1606,24 @@ export function buildArchitecturalGallery(
     attachGltfProps,
     setVideosActive,
     update(timeSec, dt, progress, mech, reduced, pauseMaquetteSpin = false, pauseJabalpurSpin = false) {
-      // 1) Upload VideoTextures ONLY on rooms that display video (Stage 02 Jabalpur & Stage 04 Living Suite TV)
-      const needsGalleryVideos = (progress >= 0.11 && progress <= 0.34) || (progress >= 0.51 && progress <= 0.81);
-      if (needsGalleryVideos && videosEnabled) {
-        if (progress >= 0.51) {
+      // 1) Lazily start & upload VideoTextures ONLY when inside Stage 02 Jabalpur or Stage 04 TV (zero bytes on slow networks!)
+      const inStage02Videos = progress >= 0.11 && progress <= 0.34;
+      const inStage04Tv = progress >= 0.51 && progress <= 0.81;
+      if (!lowNet && videosEnabled && (inStage02Videos || inStage04Tv)) {
+        if (inStage04Tv) {
           const tvVid = videos[mech.tvChannel % videos.length];
+          ensureVideoStarted(tvVid);
           if (tvVid?.ready && !tvVid.video.paused) tvVid.texture.needsUpdate = true;
         } else {
-          for (let i = 0; i < videos.length; i++) {
-            const v = videos[i];
-            if (v.ready && !v.video.paused) v.texture.needsUpdate = true;
-          }
+          [1, 0, 2].forEach((vi) => {
+            const v = videos[vi];
+            ensureVideoStarted(v);
+            if (v?.ready && !v.video.paused) v.texture.needsUpdate = true;
+          });
+        }
+      } else {
+        for (let i = 0; i < videos.length; i++) {
+          if (videos[i].started && !videos[i].video.paused) videos[i].video.pause();
         }
       }
 

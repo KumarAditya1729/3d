@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import { BlogArticle, STUDIO_SERVICES, StudioProject } from './data/incredoo';
 import { initClock, scrollToTarget } from './motion/clock';
 import { Cursor } from './motion/CardsAndCursor';
@@ -9,12 +9,32 @@ import { useWorldController } from './components/three/worldContext';
 import { Header } from './components/Header';
 import { ExperienceRail } from './components/ExperienceRail';
 import { ExperienceGallery } from './components/ExperienceGallery';
-import { SpatialExplorer } from './components/SpatialExplorer';
-import { VideoReelsSection } from './components/VideoReelsSection';
-import { ProjectsSection } from './components/ProjectsSection';
-import { FootprintMapSection } from './components/FootprintMapSection';
-import { ContactFooterSection } from './components/ContactFooterSection';
-import { BlogModal, BookingModal, ProjectModal } from './components/Modals';
+
+// Code-split below-the-fold sections & modals so initial paint loads fast on slow internet
+const SpatialExplorer = lazy(() =>
+  import('./components/SpatialExplorer').then((m) => ({ default: m.SpatialExplorer }))
+);
+const VideoReelsSection = lazy(() =>
+  import('./components/VideoReelsSection').then((m) => ({ default: m.VideoReelsSection }))
+);
+const ProjectsSection = lazy(() =>
+  import('./components/ProjectsSection').then((m) => ({ default: m.ProjectsSection }))
+);
+const FootprintMapSection = lazy(() =>
+  import('./components/FootprintMapSection').then((m) => ({ default: m.FootprintMapSection }))
+);
+const ContactFooterSection = lazy(() =>
+  import('./components/ContactFooterSection').then((m) => ({ default: m.ContactFooterSection }))
+);
+const ProjectModal = lazy(() =>
+  import('./components/Modals').then((m) => ({ default: m.ProjectModal }))
+);
+const BlogModal = lazy(() =>
+  import('./components/Modals').then((m) => ({ default: m.BlogModal }))
+);
+const BookingModal = lazy(() =>
+  import('./components/Modals').then((m) => ({ default: m.BookingModal }))
+);
 
 function AppShell() {
   const { activeChapter, activeSectionId } = useGroundTracker();
@@ -68,50 +88,60 @@ function AppShell() {
             onBookClick={() => openBooking()}
           />
 
-          <SpatialExplorer
-            mode={explorerMode}
-            onModeChange={setExplorerMode}
-            requestedFloor={requestedFloor}
-            requestedFloorToken={requestedFloorToken}
-            onSelectFloorFor3D={(lvl) => {
-              setRequestedFloor(lvl);
-              setRequestedFloorToken((t) => t + 1);
-            }}
-            onBookTour={(srv) => openBooking(srv)}
-          />
-
-          <div className="relative bg-[#060607]">
-            <VideoReelsSection />
-
-            <ProjectsSection onSelectProject={(proj) => setSelectedProject(proj)} />
-
-            <FootprintMapSection onSelectProject={(proj) => setSelectedProject(proj)} />
-
-            <ContactFooterSection
-              onBookService={(srv) => openBooking(srv)}
-              onSelectArticle={(art) => setSelectedArticle(art)}
+          <Suspense fallback={null}>
+            <SpatialExplorer
+              mode={explorerMode}
+              onModeChange={setExplorerMode}
+              requestedFloor={requestedFloor}
+              requestedFloorToken={requestedFloorToken}
+              onSelectFloorFor3D={(lvl) => {
+                setRequestedFloor(lvl);
+                setRequestedFloorToken((t) => t + 1);
+              }}
+              onBookTour={(srv) => openBooking(srv)}
             />
-          </div>
+
+            <div className="relative bg-[#060607]">
+              <VideoReelsSection />
+
+              <ProjectsSection onSelectProject={(proj) => setSelectedProject(proj)} />
+
+              <FootprintMapSection onSelectProject={(proj) => setSelectedProject(proj)} />
+
+              <ContactFooterSection
+                onBookService={(srv) => openBooking(srv)}
+                onSelectArticle={(art) => setSelectedArticle(art)}
+              />
+            </div>
+          </Suspense>
         </main>
 
         {/* Modals */}
-        <ProjectModal
-          project={selectedProject}
-          onClose={() => setSelectedProject(null)}
-          onBookSimilar={(title) => openBooking(title)}
-        />
+        <Suspense fallback={null}>
+          {selectedProject ? (
+            <ProjectModal
+              project={selectedProject}
+              onClose={() => setSelectedProject(null)}
+              onBookSimilar={(title) => openBooking(title)}
+            />
+          ) : null}
 
-        <BlogModal
-          article={selectedArticle}
-          onClose={() => setSelectedArticle(null)}
-          onBookClick={() => openBooking(STUDIO_SERVICES[4].title)}
-        />
+          {selectedArticle ? (
+            <BlogModal
+              article={selectedArticle}
+              onClose={() => setSelectedArticle(null)}
+              onBookClick={() => openBooking(STUDIO_SERVICES[4].title)}
+            />
+          ) : null}
 
-        <BookingModal
-          open={bookingOpen}
-          initialService={bookingService}
-          onClose={() => setBookingOpen(false)}
-        />
+          {bookingOpen ? (
+            <BookingModal
+              open={bookingOpen}
+              initialService={bookingService}
+              onClose={() => setBookingOpen(false)}
+            />
+          ) : null}
+        </Suspense>
       </div>
     </Global3DProvider>
   );

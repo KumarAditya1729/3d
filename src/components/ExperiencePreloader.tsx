@@ -17,7 +17,7 @@ export const ExperiencePreloader: React.FC<ExperiencePreloaderProps> = ({ assets
     }
     const minDelay = window.setTimeout(() => {
       setDismissed(true);
-    }, assetsReady ? 650 : 1450);
+    }, assetsReady ? 120 : 850);
 
     return () => window.clearTimeout(minDelay);
   }, [assetsReady, reduced]);

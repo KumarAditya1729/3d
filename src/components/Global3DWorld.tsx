@@ -12,6 +12,7 @@ import { StereoEffect } from 'three/examples/jsm/effects/StereoEffect.js';
 import { gsap } from '../motion/gsap';
 import { useReducedMotion } from '../motion/reducedMotion';
 import { playTransitionSound } from '../motion/sound';
+import { isLowBandwidth } from '../utils/network';
 import { createArchitecturalMaterials, createResourceRegistry } from './three/materials';
 import { loadFurnitureAssets } from './three/furniture';
 import {
@@ -1075,68 +1076,59 @@ export const Global3DProvider: React.FC<Global3DProviderProps> = ({
     };
     syncFloorSeparation(selectedFloor, cameraMode, selectedBuilding);
 
-    const rgbe = new RGBELoader();
-    rgbe.load(
-      '/textures/sky_twilight.hdr',
-      (hdrTex) => {
-        if (disposed) {
-          hdrTex.dispose();
-          return;
+    const lowNet = isLowBandwidth();
+    if (!lowNet) {
+      const rgbe = new RGBELoader();
+      rgbe.load(
+        '/textures/sky_twilight.hdr',
+        (hdrTex) => {
+          if (disposed) {
+            hdrTex.dispose();
+            return;
+          }
+          hdrTex.mapping = THREE.EquirectangularReflectionMapping;
+          const newEnvRT = pmremGenerator.fromEquirectangular(hdrTex);
+          envRT.dispose();
+          envRT = newEnvRT;
+          scene.background = hdrTex;
+          scene.environment = newEnvRT.texture;
+          registry.trackTexture(hdrTex);
+          if (sceneHandlesRef.current) {
+            sceneHandlesRef.current.hdrTex = hdrTex;
+            sceneHandlesRef.current.hdrReady = true;
+          }
+        },
+        undefined,
+        () => {
+          // Fallback color remains active cleanly
         }
-        hdrTex.mapping = THREE.EquirectangularReflectionMapping;
-        const newEnvRT = pmremGenerator.fromEquirectangular(hdrTex);
-        envRT.dispose();
-        envRT = newEnvRT;
-        scene.background = hdrTex;
-        scene.environment = newEnvRT.texture;
-        registry.trackTexture(hdrTex);
-        if (sceneHandlesRef.current) {
-          sceneHandlesRef.current.hdrTex = hdrTex;
-          sceneHandlesRef.current.hdrReady = true;
-        }
-      },
-      undefined,
-      () => {
-        // Fallback color remains active cleanly
-      }
-    );
+      );
+    }
 
     const mountSceneAssets = async () => {
-      const [lib, humanTemplates] = await Promise.all([
-        loadFurnitureAssets(maxAniso),
-        loadHumanTemplates(maxAniso).catch(() => null),
-      ]);
+      // Load lean avatars first so Reception opens ASAP without blocking on 13 MB furniture GLTFs
+      const humanTemplates = await loadHumanTemplates(maxAniso, lowNet).catch(() => null);
       if (disposed) {
         humanTemplates?.dispose();
         return;
       }
 
-      gallery.attachGltfProps(lib);
-
-      built.floorGroups.forEach((g) => scene.remove(g));
-      scene.remove(built.villaGroup);
-      built.commercialFloorGroups.forEach((g) => scene.remove(g));
-      humanPlacements.length = 0;
-      plazaPedestrianSpecs.forEach((p) => humanPlacements.push(p));
-
-      built = buildAllFloors(mats, registry, lib, humanPlacements);
-      built.floorGroups.forEach((g) => scene.add(g));
-      scene.add(built.villaGroup);
-      built.commercialFloorGroups.forEach((g) => scene.add(g));
-
-      // Validate & mount licensed photogrammetry Digital Humans first (never double-spawns over Rocketbox!)
-      digitalHumanMount = await mountValidatedDigitalHumans(
-        gallery.root,
-        STUDIO_HERO_DIGITAL_HUMANS,
-        () => disposed
-      );
-      if (disposed) {
-        digitalHumanMount.dispose();
-        digitalHumanMount = null;
-        humanTemplates?.dispose();
-        return;
+      // On normal connections, probe optional custom photogrammetry GLBs; skip needless 404 checks on slow links
+      let replacedRoles = new Set<string>();
+      if (!lowNet) {
+        digitalHumanMount = await mountValidatedDigitalHumans(
+          gallery.root,
+          STUDIO_HERO_DIGITAL_HUMANS,
+          () => disposed
+        );
+        if (disposed) {
+          digitalHumanMount.dispose();
+          digitalHumanMount = null;
+          humanTemplates?.dispose();
+          return;
+        }
+        replacedRoles = digitalHumanMount.replacedRoles;
       }
-      const replacedRoles = digitalHumanMount.replacedRoles;
 
       if (humanTemplates) {
         loadedHumanTemplates = humanTemplates;
@@ -1192,25 +1184,74 @@ export const Global3DProvider: React.FC<Global3DProviderProps> = ({
       );
       setAssetsReady(true);
 
-      // Non-blocking lazy load: swap each unreplaced hero character to 2048px .high.glb as soon as it arrives
-      if (humanTemplates && !disposed) {
-        void loadHeroHighAvatars(humanTemplates, maxAniso, () => disposed, (readyId, highTpl) => {
-          if (disposed || replacedRoles.has(readyId)) return;
-          galleryHumans.forEach((inst) => {
-            if (inst.avatarId === readyId) {
-              inst.attachHighUpgrade(highTpl);
-            }
-          });
+      // Background progressive upgrades ONLY on normal/fast connections (saves ~52 MB on 2G/3G/Save-Data!)
+      if (!lowNet && !disposed) {
+        void loadFurnitureAssets(maxAniso).then((lib) => {
+          if (disposed || Object.keys(lib).length === 0) return;
+          gallery.attachGltfProps(lib);
+          built.floorGroups.forEach((g) => scene.remove(g));
+          scene.remove(built.villaGroup);
+          built.commercialFloorGroups.forEach((g) => scene.remove(g));
+          const nextPlacements: HumanPlacement[] = [...plazaPedestrianSpecs];
+          built = buildAllFloors(mats, registry, lib, nextPlacements);
+          built.floorGroups.forEach((g) => scene.add(g));
+          scene.add(built.villaGroup);
+          built.commercialFloorGroups.forEach((g) => scene.add(g));
+          if (sceneHandlesRef.current) {
+            sceneHandlesRef.current.floorGroups = built.floorGroups;
+            sceneHandlesRef.current.floorCeilings = built.floorCeilings;
+            sceneHandlesRef.current.floorHighlights = built.floorHighlights;
+            sceneHandlesRef.current.villaGroup = built.villaGroup;
+            sceneHandlesRef.current.villaRoofGroup = built.villaRoofGroup;
+            sceneHandlesRef.current.villaHighlight = built.villaHighlight;
+            sceneHandlesRef.current.commercialFloorGroups = built.commercialFloorGroups;
+            sceneHandlesRef.current.commercialCeilings = built.commercialCeilings;
+            sceneHandlesRef.current.commercialHighlights = built.commercialHighlights;
+          }
+          const interactiveNow = sectionRef.current === 'building-3d' && interactiveRef.current;
+          syncFloorSeparation(
+            cameraStateRef.current.floor,
+            interactiveNow ? cameraStateRef.current.mode : 'exterior',
+            buildingRef.current
+          );
+          if (humanTemplates) {
+            activeHumans.forEach((h) => h.dispose());
+            activeHumans = [];
+            nextPlacements.forEach((spec, idx) => {
+              try {
+                const instance = spawnHumanInstance(humanTemplates, spec, registry, idx * 1.15);
+                const parent =
+                  spec.floorIndex === -1
+                    ? groundGroup
+                    : built.floorGroups[spec.floorIndex] ?? groundGroup;
+                parent.add(instance.root);
+                activeHumans.push(instance);
+              } catch (err) {
+                console.warn('[Global3DWorld] Failed to spawn floor human:', err);
+              }
+            });
+          }
         });
 
-        void (async () => {
-          await loadLowLodAvatars(humanTemplates, maxAniso, () => disposed);
-          if (disposed) return;
-          [...activeHumans, ...galleryHumans].forEach((inst) => {
-            const lowTpl = humanTemplates.lowAvatars[inst.avatarId];
-            if (lowTpl) inst.attachLowLod(lowTpl);
+        if (humanTemplates) {
+          void loadHeroHighAvatars(humanTemplates, maxAniso, () => disposed, (readyId, highTpl) => {
+            if (disposed || replacedRoles.has(readyId)) return;
+            galleryHumans.forEach((inst) => {
+              if (inst.avatarId === readyId) {
+                inst.attachHighUpgrade(highTpl);
+              }
+            });
           });
-        })();
+
+          void (async () => {
+            await loadLowLodAvatars(humanTemplates, maxAniso, () => disposed);
+            if (disposed) return;
+            [...activeHumans, ...galleryHumans].forEach((inst) => {
+              const lowTpl = humanTemplates.lowAvatars[inst.avatarId];
+              if (lowTpl) inst.attachLowLod(lowTpl);
+            });
+          })();
+        }
       }
     };
 
